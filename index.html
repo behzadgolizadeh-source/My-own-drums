@@ -1,0 +1,432 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#0f0d17">
+<title>درام من</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<style>
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none}
+html,body{height:100%;overflow:hidden;background:#0f0d17;color:#fff;font-family:system-ui,sans-serif}
+body{display:flex;flex-direction:column;height:100dvh}
+.bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:center;padding:5px;font-size:13px}
+button,.file{font:inherit;border:0;color:#fff;background:#2c2744;border-radius:10px;padding:8px 11px;cursor:pointer}
+button.on{background:#d62246}
+button:disabled{opacity:.35}
+label.r{display:flex;align-items:center;gap:4px}
+input[type=range]{width:74px;accent-color:#ffb703}
+#stage{flex:1;min-height:0}
+canvas{display:block;width:100%;height:100%;touch-action:none}
+#editor{display:none;background:#1c1830;border-block:1px solid #ffffff1f}
+#editor.open{display:block}
+#editor select{font:inherit;background:#2c2744;color:#fff;border:0;border-radius:10px;padding:8px}
+#editor input[type=range]{width:100px}
+#msg{min-height:20px;text-align:center;font-size:12px;color:#bdb6d6;padding:0 8px 4px}
+#msg a{color:#ffd166;font-size:14px;margin:0 6px}
+</style>
+</head>
+<body>
+<div class="bar">
+  <button id="rec">⏺ ضبط صدا</button>
+  <button id="video">🎬 ضبط ویدیو</button>
+  <button id="metro">مترونوم</button>
+  <button id="edit">✏️ ویرایش کیت</button>
+  <label class="r">تمپو <input id="bpm" type="range" min="50" max="200" value="90"><b id="bpmv">90</b></label>
+  <label class="r">صدا <input id="vol" type="range" min="0" max="1" step="0.05" value="0.8"></label>
+</div>
+<div class="bar">
+  <label class="file">🎵 انتخاب آهنگ<input id="song" type="file" accept="audio/*" hidden></label>
+  <button id="playsong" disabled>▶ پخش</button>
+  <button id="speed" disabled>۱×</button>
+  <button id="loop" disabled>تکرار A‑B</button>
+  <button id="view">🎥 دوربین: ثابت</button>
+  <label class="r">حساسیت <input id="sens" type="range" min="1" max="10" value="5"></label>
+</div>
+<div id="editor">
+  <div class="bar">
+    <select id="addtype"></select><button id="add">➕ افزودن</button>
+    <button id="done" style="background:#2a9d8f">✔ ثبت</button><button id="del">🗑 حذف</button><button id="reset">↺ چیدمان اول</button><b id="selname"></b>
+  </div>
+  <div class="bar">
+    <label class="r">زیر و بمی <input id="e_pitch" type="range" min="0.5" max="1.8" step="0.02"></label>
+    <label class="r">طول صدا <input id="e_len" type="range" min="0.1" max="1" step="0.05"></label>
+    <label class="r">شفافیت <input id="e_tone" type="range" min="0" max="1" step="0.05"></label>
+    <label class="r">بلندی <input id="e_gain" type="range" min="0.2" max="1.6" step="0.05"></label>
+    <label class="r">اندازه <input id="e_size" type="range" min="0.5" max="1.8" step="0.05"></label>
+  </div>
+</div>
+<div id="stage"><canvas id="cv"></canvas></div>
+<div id="msg">روی درامز ضربه بزن، یا یک آهنگ انتخاب کن</div>
+<script>
+const AC = window.AudioContext || window.webkitAudioContext;
+const ctx = new AC({latencyHint:'interactive'});
+const master = ctx.createGain();
+const comp = ctx.createDynamicsCompressor();
+master.gain.value = 0.8;
+master.connect(comp); comp.connect(ctx.destination);
+const tap = ctx.createMediaStreamDestination(); comp.connect(tap);
+const sr = ctx.sampleRate, TAU = Math.PI*2;
+
+// همه صداها همین‌جا ساخته می‌شوند؛ فایل صوتی لازم نیست
+function make(dur, fn){
+  const b = ctx.createBuffer(1, Math.floor(sr*dur), sr), d = b.getChannelData(0);
+  for(let i=0;i<d.length;i++){
+    const t=i/sr, fade=Math.min(1,(d.length-i)/(sr*0.01));
+    d[i]=Math.max(-1,Math.min(1,fn(t)))*fade;
+  }
+  return b;
+}
+const noise = () => Math.random()*2-1;
+function highNoise(){ let p=0; return () => { const n=noise(), o=(n-p)/2; p=n; return o; }; }
+function sweep(f0,f1,k){ let ph=0; return t => { ph+=TAU*(f1+(f0-f1)*Math.exp(-t*k))/sr; return Math.sin(ph); }; }
+function metal(t){ let s=0; for(const f of [205,304,370,523,540,800]) s+=Math.sign(Math.sin(TAU*f*8*t)); return s/6; }
+function cymbal(dur,decay,mix){ const n=highNoise(); let p=0;
+  return make(dur, t => { const m=metal(t), h=m-p; p=m; return (h*mix+n()*(1-mix))*Math.exp(-t*decay); }); }
+function tom(f){ const s=sweep(f*1.6,f,25); return make(0.6, t => s(t)*Math.exp(-t*7)*0.9 + noise()*Math.exp(-t*60)*0.12); }
+
+const kickS = sweep(160,48,30), snS = sweep(260,180,40), snN = highNoise();
+const sounds = {
+  crash: cymbal(1.8, 2.4, 0.4),
+  ride:  (()=>{ const c=cymbal(1.4,3,0.8), d=c.getChannelData(0);
+           for(let i=0;i<d.length;i++){ const t=i/sr; d[i]=d[i]*0.35+Math.sin(TAU*880*t)*Math.exp(-t*5)*0.18; } return c; })(),
+  hhc:   cymbal(0.12, 45, 0.6),
+  hho:   cymbal(0.7, 6, 0.6),
+  tom1:  tom(180),
+  tom2:  tom(95),
+  snare: make(0.35, t => snN()*Math.exp(-t*16)*1.1 + snS(t)*Math.exp(-t*22)*0.6),
+  kick:  make(0.5, t => kickS(t)*Math.exp(-t*9) + noise()*Math.exp(-t*300)*0.2)
+};
+
+// ---------- چیدمان: [x, y, شعاع] نسبت به ناحیه درامز ----------
+const ORDER = ['crash','ride','hhc','hho','tom1','kick','tom2','snare']; // ترتیب رسم
+const NAMES = {crash:'کِرَش',ride:'راید',hhc:'های‌هت',hho:'های‌هت باز',tom1:'تام ۱',tom2:'تام فلور',snare:'اسنِر',kick:'کیک'};
+const COLOR = {crash:'#ffd166',ride:'#f4a261',hhc:'#2ec4b6',hho:'#80ed99',tom1:'#9b8cff',tom2:'#6c8cff',snare:'#ff5d8f',kick:'#ff4d4d'};
+const TALL = {crash:[.22,.14,.20],ride:[.77,.14,.22],hho:[.14,.37,.13],hhc:[.19,.58,.16],tom1:[.51,.34,.17],tom2:[.81,.62,.18],snare:[.27,.82,.19],kick:[.57,.69,.23]};
+const WIDE = {crash:[.22,.18,.13],ride:[.78,.20,.14],hho:[.07,.42,.07],hhc:[.14,.66,.11],tom1:[.49,.25,.10],tom2:[.80,.66,.12],snare:[.31,.73,.11],kick:[.55,.64,.16]};
+const cv = document.getElementById('cv'), g = cv.getContext('2d');
+let W=0,H=0,kit={},top0=0,panel=0;
+const au=new Audio(); au.preservesPitch=true; let auNode=null, lastT=0, A=null, B=null, songName='', bpmEst=0;
+const cam={x:0,y:0,z:1}; let cine=false, trail=[]; const sticks=[{x:0,y:0,h:-1e9},{x:0,y:0,h:-1e9}]; const lit={}; let notes=[], song=null, songSrc=null, songStart=0;
+function resize(){
+  const r=cv.getBoundingClientRect(), d=Math.min(devicePixelRatio||1,2);
+  cv.width=r.width*d; cv.height=r.height*d; g.setTransform(d,0,0,d,0,0); W=r.width; H=r.height; layout();
+}
+const TYPES=['kick','snare','hhc','hho','tom1','tom2','crash','ride'];
+const fresh=()=>ORDER.map(t=>({uid:t,type:t,t:[...TALL[t]],w:[...WIDE[t]],pitch:1,len:1,tone:1,gain:1,size:1}));
+let items=fresh(), sel=null, editing=false;
+try{ const v=JSON.parse(localStorage.getItem('drumkit')); if(Array.isArray(v)&&v.every(i=>TYPES.includes(i.type))) items=v; }catch(e){}
+function save(){ try{ const v=JSON.stringify(items); localStorage.setItem('drumkit',v); return localStorage.getItem('drumkit')===v; }catch(e){ return false; } }
+const ori=()=>W>H?'w':'t';
+const isCym=t=>t==='hhc'||t==='hho'||t==='crash'||t==='ride';
+function layout(){
+  top0 = song ? 40 : 0; panel = song ? Math.max(110,H*0.25) : 0; const h=H-top0-panel;
+  kit={};
+  for(const it of items){ const [x,y,r]=it[ori()]; kit[it.uid]={it,type:it.type,x:x*W,y:top0+y*h,r:Math.min(r*W,r*h*(W>H?2:1.15))*it.size}; }
+}
+function ell(x,y,rx,ry,fill,stroke,lw){
+  g.beginPath(); g.ellipse(x,y,rx,ry,0,0,TAU);
+  if(fill){g.fillStyle=fill;g.fill();} if(stroke){g.strokeStyle=stroke;g.lineWidth=lw||1;g.stroke();}
+}
+function line(x1,y1,x2,y2,c,w){ g.strokeStyle=c; g.lineWidth=w; g.beginPath(); g.moveTo(x1,y1); g.lineTo(x2,y2); g.stroke(); }
+function cymbalDraw(id,k,now){
+  const {x,y,r,type}=kit[id], a=lit[id]?Math.max(0,1-(now-lit[id])/400):0;
+  line(x,y,x,Math.min(H,y+r*2),'#77738a',4);
+  g.save(); g.translate(x,y); g.rotate(Math.sin(now/35)*0.09*a);
+  const gr=g.createLinearGradient(-r,-r*.4,r,r*.4);
+  gr.addColorStop(0,'#8a6414'); gr.addColorStop(.35,'#f2d078'); gr.addColorStop(.6,'#b98a24'); gr.addColorStop(1,'#e8c15c');
+  ell(0,0,r,r*.45,gr,'#6b4d0e',2);
+  for(const f of [.8,.6,.42]) ell(0,0,r*f,r*.45*f,null,'#ffffff33');
+  ell(0,0,r*.17,r*.09,'#d9b04a','#6b4d0e');
+  if(a){ g.globalAlpha=a; ell(0,0,r*1.04,r*.48,null,COLOR[type],5); }
+  g.restore();
+}
+function drumDraw(id,now){
+  const {x,y,r,type}=kit[id], a=lit[id]?Math.max(0,1-(now-lit[id])/250):0, s=1-a*.05;
+  g.save(); g.translate(x,y); g.scale(s,s);
+  if(type==='kick'){
+    line(-r*.8,r*.6,-r*1.05,r*1.1,'#aaa6bb',5); line(r*.8,r*.6,r*1.05,r*1.1,'#aaa6bb',5);
+    ell(0,0,r,r,'#8d1b3d','#d9d7e3',5); ell(0,0,r*.82,r*.82,'#eee9dd','#999',2); ell(r*.3,r*.3,r*.2,r*.2,'#181522');
+  } else {
+    const ry=r*.55, dp=r*(type==='snare'?.38:type==='tom2'?.8:.55);
+    if(type!=='tom1') for(const i of [-.75,.75]) line(i*r,dp,i*r*1.15,dp+r*.8,'#aaa6bb',4);
+    const gr=g.createLinearGradient(-r,0,r,0), c=type==='snare'?['#777b86','#eef0f5']:['#4d0f22','#b32a52'];
+    gr.addColorStop(0,c[0]); gr.addColorStop(.4,c[1]); gr.addColorStop(1,c[0]);
+    g.fillStyle=gr; g.fillRect(-r,0,r*2,dp); ell(0,dp,r,ry,gr,'#d9d7e3',3); g.fillRect(-r,0,r*2,dp);
+    for(const i of [-.7,0,.7]) line(i*r,ry*Math.sqrt(1-i*i),i*r,dp+ry*Math.sqrt(1-i*i),'#d9d7e3',3);
+    ell(0,0,r,ry,'#f1ede3','#cfcddb',5);
+  }
+  if(a){ g.globalAlpha=a; const ry=type==='kick'?r:r*.55; ell(0,0,r*(1.05+(1-a)*.2),ry*(1.05+(1-a)*.2),null,COLOR[type],6); g.globalAlpha=a*.35; ell(0,0,r*.8,ry*.8,COLOR[type]); }
+  g.restore();
+}
+const LANES=['crash','hhc','snare','kick'];
+const fmt=t=>Math.floor(t/60)+':'+(t%60).toFixed(1).padStart(4,'0');
+const find=id=>kit[id]?id:(items.find(i=>i.type===id)||items.find(i=>i.type.slice(0,2)===id.slice(0,2))||{}).uid;
+function hitFx(id){
+  const uid=find(id); if(!uid) return;
+  const now=performance.now(), k=kit[uid]; lit[uid]=now; trail.push({id:uid,t:now}); if(trail.length>12) trail.shift();
+  if(k.type!=='kick'){ const st=sticks[k.x<W/2?0:1]; st.x=k.x; st.y=k.y; st.h=now; }
+}
+function glow(x,y,r,c,a){
+  const gr=g.createRadialGradient(x,y,0,x,y,r); gr.addColorStop(0,c); gr.addColorStop(1,c+'00');
+  g.save(); g.globalCompositeOperation='lighter'; g.globalAlpha=a; g.fillStyle=gr; g.fillRect(x-r,y-r,r*2,r*2); g.restore();
+}
+function trails(now){
+  g.save(); g.globalCompositeOperation='lighter'; g.lineCap='round';
+  for(let i=1;i<trail.length;i++){
+    const p=kit[trail[i-1].id], q=kit[trail[i].id], a=1-(now-trail[i].t)/700; if(a<=0||!p||!q||p===q) continue;
+    g.globalAlpha=a*.8; g.strokeStyle=COLOR[q.type]; g.shadowColor=g.strokeStyle; g.shadowBlur=18; g.lineWidth=2+4*a;
+    g.beginPath(); g.moveTo(p.x,p.y); g.quadraticCurveTo((p.x+q.x)/2,Math.min(p.y,q.y)-H*.09,q.x,q.y); g.stroke();
+  }
+  g.restore();
+}
+function sticksDraw(now){
+  sticks.forEach((st,i)=>{
+    const age=now-st.h; if(age>900) return;
+    const dir=i?1:-1, lift=Math.min(1,age/140)*26, len=Math.min(W,H)*.24, x=st.x, y=st.y-lift;
+    g.save(); g.globalAlpha=Math.min(1,(900-age)/250); g.lineCap='round';
+    line(x,y,x+dir*len*.75,y+len*.66,'#e9c58f',7); ell(x,y,7,7,'#fff1cf'); g.restore();
+  });
+}
+function timeline(){
+  const y0=H-panel, t=au.currentTime, dur=au.duration||1, px=W*.22, span=3, pps=(W-px)/span, lh=(panel-48)/LANES.length;
+  g.fillStyle='#08070dee'; g.fillRect(0,y0,W,panel);
+  g.direction='ltr'; g.textBaseline='middle'; g.textAlign='left'; g.fillStyle='#fff'; g.font='bold 18px system-ui'; g.fillText(fmt(t),10,y0+16);
+  g.textAlign='right'; g.font='12px system-ui'; g.fillStyle='#bdb6d6'; g.fillText((bpmEst?'≈'+bpmEst+' BPM   ':'')+au.playbackRate+'×   '+fmt(dur),W-10,y0+16);
+  g.fillStyle='#ffffff22'; g.fillRect(10,y0+32,W-20,4);
+  if(A!==null){ g.fillStyle='#2ec4b688'; g.fillRect(10+(W-20)*A/dur,y0+28,Math.max(2,(W-20)*((B??t)-A)/dur),12); }
+  g.fillStyle='#ffb703'; g.fillRect(10,y0+32,(W-20)*t/dur,4); ell(10+(W-20)*t/dur,y0+34,7,7,'#fff');
+  LANES.forEach((id,i)=>{ const y=y0+46+lh*i+lh/2; line(0,y,W,y,'#ffffff1f',1); g.textAlign='left'; g.font='bold 11px system-ui'; g.fillStyle=COLOR[id]; g.fillText(NAMES[id],6,y); });
+  g.save(); g.beginPath(); g.rect(52,y0+44,W-52,panel-44); g.clip();
+  for(const n of notes){
+    const x=px+(n.t-t)*pps; if(x<30||x>W+20) continue;
+    const y=y0+46+lh*LANES.indexOf(n.id)+lh/2, on=Math.abs(n.t-t)<.08, r=Math.min(lh*.42,9)*(on?1.5:1);
+    if(on) glow(x,y,r*4,COLOR[n.id],.9);
+    ell(x,y,r,r,COLOR[n.id],'#fff',on?2:1);
+  }
+  g.restore();
+  g.save(); g.shadowColor='#ff2e4d'; g.shadowBlur=14; line(px,y0+42,px,H,'#ff2e4d',3); g.restore();
+}
+function label(k){ const same=items.filter(i=>i.type===k.type); return NAMES[k.type]+(same.length>1?' '+(same.indexOf(k.it)+1).toLocaleString('fa'):''); }
+function frame(){
+  const now=performance.now();
+  if(song){
+    const t=au.currentTime;
+    if(!au.paused){
+      if(B!==null&&t>=B){ au.currentTime=A; lastT=A-.001; }
+      else { for(const n of notes) if(n.t>lastT&&n.t<=t) hitFx(n.id); lastT=t; }
+    }
+  }
+  const bg=g.createRadialGradient(W/2,H*.45,10,W/2,H*.45,Math.max(W,H)*.7); bg.addColorStop(0,'#2b2340'); bg.addColorStop(1,'#050408');
+  g.fillStyle=bg; g.fillRect(0,0,W,H);
+  // دوربین سینمایی: آرام به سمت آخرین ضربه‌ها می‌رود
+  let tx=W/2, ty=(top0+H-panel)/2, tz=1;
+  const recent=trail.filter(h=>now-h.t<900&&kit[h.id]);
+  if(cine&&!editing&&recent.length){ tx=recent.reduce((a,h)=>a+kit[h.id].x,0)/recent.length; ty=recent.reduce((a,h)=>a+kit[h.id].y,0)/recent.length; tz=1.28; }
+  cam.x+=(tx-cam.x)*.05; cam.y+=(ty-cam.y)*.05; cam.z+=(tz-cam.z)*.05;
+  g.save(); g.translate(W/2,(top0+H-panel)/2); g.scale(cam.z,cam.z); g.translate(-cam.x,-cam.y);
+  // کیک‌ها پشت، سنج‌ها و بقیه به ترتیب عمق
+  const list=Object.keys(kit).sort((a,b)=>kit[a].y-kit[b].y);
+  for(const id of list){ const k=kit[id], a=lit[id]?1-(now-lit[id])/350:0; if(a>0) glow(k.x,k.y,k.r*2.2,COLOR[k.type],a*.7); }
+  for(const id of list){ if(isCym(kit[id].type)) cymbalDraw(id,0,now); else drumDraw(id,now); }
+  trails(now); sticksDraw(now);
+  g.font='bold 13px system-ui'; g.textAlign='center'; g.textBaseline='middle';
+  for(const id of list){ const k=kit[id]; g.lineWidth=3; g.strokeStyle='#000a'; g.strokeText(label(k),k.x,k.y); g.fillStyle='#fff'; g.fillText(label(k),k.x,k.y); }
+  if(editing&&kit[sel]){ const k=kit[sel]; g.save(); g.setLineDash([8,6]); ell(k.x,k.y,k.r*1.15,k.r*(k.type==='kick'?1.15:.75),null,'#fff',2); g.restore(); }
+  g.restore();
+  if(song){
+    g.fillStyle='#000a'; g.fillRect(0,0,W,34); g.fillStyle='#fff'; g.font='bold 14px system-ui'; g.textAlign='center'; g.textBaseline='middle';
+    g.fillText(songName.length>40?songName.slice(0,39)+'…':songName,W/2,17);
+    timeline();
+  }
+  requestAnimationFrame(frame);
+}
+// ---------- نواختن ----------
+let openHat=null;
+function play(id){
+  const uid=find(id); if(!uid) return;
+  const it=kit[uid].it;
+  if(ctx.state!=='running') ctx.resume();
+  const t=ctx.currentTime, src=ctx.createBufferSource(), gn=ctx.createGain(), lp=ctx.createBiquadFilter();
+  src.buffer=sounds[it.type]; src.playbackRate.value=it.pitch;
+  lp.type='lowpass'; lp.frequency.value=Math.min(ctx.sampleRate/2,600*Math.pow(33,it.tone));
+  gn.gain.value=it.gain;
+  if(it.len<1) gn.gain.setTargetAtTime(0,t+0.02,src.buffer.duration/it.pitch*it.len*it.len*0.3);
+  src.connect(lp); lp.connect(gn); gn.connect(master);
+  if(it.type==='hhc'&&openHat){ openHat.gain.cancelScheduledValues(t); openHat.gain.setTargetAtTime(0,t,0.02); openHat=null; }
+  if(it.type==='hho') openHat=gn;
+  src.start(); hitFx(uid);
+}
+function hitTest(px,py){
+  for(const id of Object.keys(kit).sort((a,b)=>kit[b].y-kit[a].y)){
+    const k=kit[id], ry=k.type==='kick'?k.r:k.r*(/tom|snare/.test(k.type)?.75:.55);
+    if(((px-k.x)/k.r)**2+((py-k.y)/ry)**2<=1.1) return id;
+  }
+}
+let drag=false, moving=null;
+function seek(x){ au.currentTime=Math.max(0,Math.min(1,(x-10)/(W-20)))*au.duration; lastT=au.currentTime-.001; trail=[]; }
+const pos=e=>{ const r=cv.getBoundingClientRect(); return [e.clientX-r.left,e.clientY-r.top]; };
+const world=(x,y)=>[(x-W/2)/cam.z+cam.x,(y-(top0+H-panel)/2)/cam.z+cam.y];
+cv.addEventListener('pointerdown',e=>{
+  e.preventDefault(); const [x,y]=pos(e);
+  if(song&&y>H-panel){ if(y<H-panel+48){ drag=true; cv.setPointerCapture(e.pointerId); seek(x); } return; }
+  const [wx,wy]=world(x,y), id=hitTest(wx,wy);
+  if(!id) return;
+  play(id); navigator.vibrate&&navigator.vibrate(8);
+  if(editing){ select(id); moving={dx:kit[id].x-wx,dy:kit[id].y-wy}; cv.setPointerCapture(e.pointerId); }
+});
+cv.addEventListener('pointermove',e=>{
+  const [x,y]=pos(e);
+  if(drag) return seek(x);
+  if(!moving||!kit[sel]) return;
+  const [wx,wy]=world(x,y), p=kit[sel].it[ori()], cl=v=>Math.max(.03,Math.min(.97,v));
+  p[0]=cl((wx+moving.dx)/W); p[1]=cl((wy+moving.dy-top0)/(H-top0-panel)); layout();
+});
+const up=()=>{ drag=false; if(moving){ moving=null; save(); } };
+cv.addEventListener('pointerup',up); cv.addEventListener('pointercancel',up);
+const KEYS={q:'crash',w:'ride',a:'hhc',s:'hho',z:'tom1',x:'tom2',' ':'snare',c:'kick'};
+addEventListener('keydown',e=>{ if(KEYS[e.key]&&!e.repeat){ e.preventDefault(); play(KEYS[e.key]); } });
+addEventListener('contextmenu',e=>e.preventDefault());
+const $=id=>document.getElementById(id), msg=t=>$('msg').textContent=t;
+$('vol').oninput=()=>master.gain.value=+$('vol').value;
+$('bpm').oninput=()=>$('bpmv').textContent=$('bpm').value;
+// مترونوم فقط از بلندگو پخش می‌شود و در ضبط نمی‌آید
+const click=make(0.04,t=>Math.sin(TAU*1500*t)*Math.exp(-t*120)*0.6);
+let timer=null,next=0;
+function tick(){ if(next<ctx.currentTime) next=ctx.currentTime;
+  while(next<ctx.currentTime+0.12){ const s=ctx.createBufferSource(); s.buffer=click; s.connect(ctx.destination); s.start(next); next+=60/+$('bpm').value; } }
+$('metro').onclick=()=>{ if(timer){clearInterval(timer);timer=null;} else { ctx.resume(); next=ctx.currentTime+0.05; timer=setInterval(tick,25); } $('metro').classList.toggle('on',!!timer); };
+// ---------- ضبط صدا و ویدیو ----------
+let recorder=null;
+function record(withVideo,btn){
+  if(recorder){ recorder.stop(); return; }
+  if(!window.MediaRecorder){ msg('این مرورگر ضبط را پشتیبانی نمی‌کند'); return; }
+  ctx.resume();
+  const tracks=[...tap.stream.getAudioTracks()];
+  if(withVideo) tracks.push(...cv.captureStream(30).getVideoTracks());
+  const types=withVideo?['video/mp4;codecs=avc1,mp4a.40.2','video/webm;codecs=vp8,opus','video/webm']:['audio/mp4','audio/webm','audio/ogg'];
+  const type=types.find(t=>MediaRecorder.isTypeSupported(t))||'';
+  const chunks=[], label=btn.textContent;
+  recorder=new MediaRecorder(new MediaStream(tracks),type?{mimeType:type}:{});
+  recorder.ondataavailable=e=>chunks.push(e.data);
+  recorder.onstop=()=>{
+    const blob=new Blob(chunks,{type:recorder.mimeType}), url=URL.createObjectURL(blob);
+    const ext=recorder.mimeType.includes('mp4')?(withVideo?'mp4':'m4a'):recorder.mimeType.includes('ogg')?'ogg':'webm';
+    const a=document.createElement('a'); a.href=url; a.download='drum-'+Date.now()+'.'+ext; a.textContent='⬇ دانلود '+(withVideo?'ویدیو':'صدا');
+    const p=document.createElement(withVideo?'span':'audio'); if(!withVideo){p.src=url;p.controls=true;p.style.height='32px';p.style.verticalAlign='middle';}
+    $('msg').replaceChildren(a,p);
+    recorder=null; btn.textContent=label; btn.classList.remove('on'); $('rec').disabled=$('video').disabled=false; resize();
+  };
+  recorder.start(); btn.textContent='⏹ پایان'; btn.classList.add('on');
+  (withVideo?$('rec'):$('video')).disabled=true; msg('در حال ضبط…'); setTimeout(resize,50);
+}
+$('rec').onclick=()=>record(false,$('rec'));
+$('video').onclick=()=>record(true,$('video'));
+// ---------- تشخیص ضربه‌ها از روی آهنگ ----------
+async function band(buf,type,freq){
+  const off=new OfflineAudioContext(1,buf.length,buf.sampleRate), s=off.createBufferSource(); s.buffer=buf;
+  let node=s;
+  for(let i=0;i<2;i++){ const f=off.createBiquadFilter(); f.type=type; f.frequency.value=freq; f.Q.value=type==='bandpass'?0.8:0.7; node.connect(f); node=f; }
+  node.connect(off.destination); s.start();
+  const d=(await off.startRendering()).getChannelData(0), hop=Math.round(buf.sampleRate*0.01), env=[];
+  for(let i=0;i+hop<=d.length;i+=hop){ let e=0; for(let j=i;j<i+hop;j++) e+=d[j]*d[j]; env.push(Math.sqrt(e/hop)); }
+  return env;
+}
+function onsets(env,sens,gap,pk=1){
+  const flux=env.map((v,i)=>Math.max(0,v-(i>1?Math.min(env[i-1],env[i-2]):0)));
+  const sorted=[...flux].sort((a,b)=>a-b), peak=sorted[Math.floor(sorted.length*0.995)]||0;
+  const out=[]; let last=-99;
+  for(let i=0;i<flux.length;i++){
+    let m=0,n=0; for(let j=Math.max(0,i-50);j<Math.min(flux.length,i+50);j++){ m+=flux[j]; n++; }
+    const th=m/n*(3.2-sens*0.22)+peak*(0.55-sens*0.045)*pk+1e-4;
+    if(flux[i]>th && flux[i]>=(flux[i-1]||0) && flux[i]>=(flux[i+1]||0) && i-last>=gap){ out.push({i,v:flux[i]}); last=i; }
+  }
+  return out;
+}
+let bands=null;
+function detect(){
+  const s=+$('sens').value, [lo,mid,hi]=bands, out=[];
+  const K=onsets(lo,s,12), S=onsets(mid,s,14), C=onsets(hi,s,9,0.35);
+  for(const k of K) out.push({t:k.i*0.01,id:'kick'});
+  for(const x of S){ // اسنِر هم بدنه دارد هم خش‌خش بالا؛ و نباید فقط نشتِ کیک باشد
+    const hh=Math.max(...hi.slice(x.i,x.i+3)), mm=Math.max(...mid.slice(x.i,x.i+3)), ll=Math.max(...lo.slice(x.i,x.i+3));
+    if(hh>mm*0.12 && mm>ll*0.25) out.push({t:x.i*0.01,id:'snare'});
+  }
+  for(const c of C){
+    const t=c.i*0.01; if(out.some(n=>n.id==='snare'&&Math.abs(n.t-t)<0.04)) continue;
+    const now=Math.max(...hi.slice(c.i,c.i+3)), later=hi[c.i+30]||0;
+    out.push({t,id:later>now*0.3&&now>0.05?'crash':'hhc'});
+  }
+  notes=out.sort((a,b)=>a.t-b.t);
+  const ks=notes.filter(n=>n.id!=='crash').map(n=>n.t), d=ks.slice(1).map((t,i)=>t-ks[i]).filter(x=>x>.1).sort((a,b)=>a-b);
+  bpmEst=0; if(d.length>4){ let v=60/d[d.length>>1]; while(v>180) v/=2; while(v<70) v*=2; bpmEst=Math.round(v); }
+  msg(`${notes.length} ضربه پیدا شد (تخمینی). «ضبط ویدیو» را بزن و بعد «پخش»`);
+}
+function stopSong(){ au.pause(); }
+au.onplay=()=>$('playsong').textContent='⏸ توقف';
+au.onpause=()=>$('playsong').textContent='▶ پخش';
+au.onended=()=>{ if(recorder) recorder.stop(); };
+$('song').onchange=async e=>{
+  const f=e.target.files[0]; if(!f) return;
+  au.pause(); $('playsong').disabled=true; msg('در حال تحلیل آهنگ…');
+  try{
+    const buf=await ctx.decodeAudioData(await f.arrayBuffer());
+    if(buf.duration>600){ msg('آهنگ باید کوتاه‌تر از ۱۰ دقیقه باشد'); return; }
+    bands=[await band(buf,'lowpass',110), await band(buf,'bandpass',1200), await band(buf,'highpass',7000)];
+    URL.revokeObjectURL(au.src); au.src=URL.createObjectURL(f);
+    if(!auNode){ auNode=ctx.createMediaElementSource(au); auNode.connect(master); }
+    song=buf; songName=f.name.replace(/\.[^.]+$/,''); lastT=-1; A=B=null; trail=[]; $('loop').textContent='تکرار A‑B';
+    layout(); detect(); $('playsong').disabled=$('speed').disabled=$('loop').disabled=false;
+  }catch(err){ msg('این فایل باز نشد؛ یک فایل mp3 یا m4a دیگر امتحان کن'); }
+  e.target.value='';
+};
+$('sens').onchange=()=>{ if(song){ au.pause(); detect(); } };
+$('playsong').onclick=async()=>{
+  if(!au.paused){ au.pause(); return; }
+  await ctx.resume(); if(au.ended||au.currentTime===0) lastT=-1;
+  au.play();
+};
+$('speed').onclick=()=>{ const v={1:.75,0.75:.5,0.5:1}[au.playbackRate]; au.playbackRate=au.defaultPlaybackRate=v; $('speed').textContent={1:'۱×',0.75:'۰٫۷۵×',0.5:'۰٫۵×'}[v]; };
+$('loop').onclick=()=>{
+  if(A===null){ A=au.currentTime; $('loop').textContent='پایان B را بزن'; }
+  else if(B===null&&au.currentTime>A+.3){ B=au.currentTime; $('loop').textContent='لغو تکرار'; }
+  else { A=B=null; $('loop').textContent='تکرار A‑B'; }
+};
+$('view').onclick=()=>{ cine=!cine; $('view').textContent='🎥 دوربین: '+(cine?'سینمایی':'ثابت'); };
+const FIELDS=['pitch','len','tone','gain','size'];
+for(const t of TYPES) $('addtype').add(new Option(NAMES[t],t));
+function select(id){
+  sel=id; const k=kit[id];
+  $('selname').textContent=k?label(k):'روی یک ساز بزن';
+  for(const f of FIELDS){ $('e_'+f).disabled=!k; if(k) $('e_'+f).value=k.it[f]; }
+  $('del').disabled=!k;
+}
+for(const f of FIELDS){
+  $('e_'+f).oninput=()=>{ if(!kit[sel]) return; kit[sel].it[f]=+$('e_'+f).value; layout(); save(); };
+  $('e_'+f).onchange=()=>{ if(f!=='size') play(sel); };
+}
+$('edit').onclick=()=>{
+  editing=!editing; $('editor').classList.toggle('open',editing); $('edit').classList.toggle('on',editing);
+  msg(editing?'سازها را با انگشت بکش و صدای هرکدام را تنظیم کن':'چیدمان ذخیره شد'); select(null);
+};
+$('done').onclick=()=>{
+  const ok=save(); $('edit').onclick();
+  msg(ok?'✔ تنظیمات ثبت شد':'⚠ این مرورگر اجازه ذخیره نمی‌دهد؛ اپ را از آدرس گیت‌هاب در کروم باز کن');
+};
+$('add').onclick=()=>{
+  if(items.length>=16) return msg('حداکثر ۱۶ ساز');
+  const type=$('addtype').value, uid=type+'-'+Date.now();
+  // ساز تکراری کمی بم‌تر است تا فرق داشته باشد
+  const dup=items.some(i=>i.type===type);
+  items.push({uid,type,t:[.5,.5,TALL[type][2]],w:[.5,.5,WIDE[type][2]],pitch:dup?.86:1,len:1,tone:1,gain:1,size:1});
+  layout(); save(); select(uid); play(uid);
+};
+$('del').onclick=()=>{ items=items.filter(i=>i.uid!==sel); layout(); save(); select(null); };
+$('reset').onclick=()=>{ if(confirm('چیدمان و صداها به حالت اول برگردد؟')){ items=fresh(); layout(); save(); select(null); } };
+new ResizeObserver(resize).observe($('stage'));
+resize(); frame();
+if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(()=>{});
+</script>
+</body>
+</html>
