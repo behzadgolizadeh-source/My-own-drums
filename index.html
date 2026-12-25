@@ -314,12 +314,24 @@ function record(withVideo,btn){
     const blob=new Blob(chunks,{type:recorder.mimeType}), url=URL.createObjectURL(blob);
     const ext=recorder.mimeType.includes('mp4')?(withVideo?'mp4':'m4a'):recorder.mimeType.includes('ogg')?'ogg':'webm';
     const a=document.createElement('a'); a.href=url; a.download='drum-'+Date.now()+'.'+ext; a.textContent='⬇ دانلود '+(withVideo?'ویدیو':'صدا');
+    if(window.Android) a.onclick=e=>{ e.preventDefault(); saveNative(blob,a.download); };
     const p=document.createElement(withVideo?'span':'audio'); if(!withVideo){p.src=url;p.controls=true;p.style.height='32px';p.style.verticalAlign='middle';}
     $('msg').replaceChildren(a,p);
     recorder=null; btn.textContent=label; btn.classList.remove('on'); $('rec').disabled=$('video').disabled=false; resize();
   };
   recorder.start(); btn.textContent='⏹ پایان'; btn.classList.add('on');
   (withVideo?$('rec'):$('video')).disabled=true; msg('در حال ضبط…'); setTimeout(resize,50);
+}
+// در نسخه APK فایل تکه‌تکه به اندروید داده و در پوشه Download ذخیره می‌شود
+async function saveNative(blob,name){
+  msg('در حال ذخیره…');
+  let ok=Android.begin(name,blob.type.split(';')[0]);
+  for(let i=0;ok&&i<blob.size;i+=393216){
+    const url=await new Promise(res=>{ const f=new FileReader(); f.onload=()=>res(f.result); f.readAsDataURL(blob.slice(i,i+393216)); });
+    ok=Android.chunk(url.slice(url.indexOf(',')+1));
+  }
+  ok=Android.end(ok);
+  msg(ok?'✔ در پوشه Download ذخیره شد: '+name:'⚠ ذخیره نشد');
 }
 $('rec').onclick=()=>record(false,$('rec'));
 $('video').onclick=()=>record(true,$('video'));
